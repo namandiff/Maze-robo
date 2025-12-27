@@ -1,0 +1,103 @@
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_Sensor.h>
+#include <Wire.h>
+#include <NewPing.h>
+
+// PIN DEFINITIONS
+#define FRONT_TRIG 13
+#define FRONT_ECHO 12
+#define LEFT_TRIG 14
+#define LEFT_ECHO 27
+#define RIGHT_TRIG 26
+#define RIGHT_ECHO 25
+
+#define PWMA 32
+#define PWMB 33
+#define AIN1 19
+#define AIN2 18
+#define BIN1 5
+#define BIN2 17
+#define STBY 16
+
+// CONSTANTS
+#define MAX_DISTANCE 200 
+#define WALL_THRESHOLD 15 // Distance in cm to consider a wall present
+#define BASE_SPEED 180    // PWM value (0-255)
+
+// PID SETTINGS
+float Kp = 1.5, Ki = 0.05, Kd = 0.8;
+float targetAngle = 0, currentAngle = 0;
+float error, lastError, cumError, rateError;
+
+Adafruit_MPU6050 mpu;
+NewPing frontSonar(FRONT_TRIG, FRONT_ECHO, MAX_DISTANCE);
+NewPing leftSonar(LEFT_TRIG, LEFT_ECHO, MAX_DISTANCE);
+NewPing rightSonar(RIGHT_TRIG, RIGHT_ECHO, MAX_DISTANCE);
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PWMA, OUTPUT); pinMode(PWMB, OUTPUT);
+  pinMode(AIN1, OUTPUT); pinMode(AIN2, OUTPUT);
+  pinMode(BIN1, OUTPUT); pinMode(BIN2, OUTPUT);
+  pinMode(STBY, OUTPUT);
+  digitalWrite(STBY, HIGH);
+
+  if (!mpu.begin()) { Serial.println("MPU6050 Not Found!"); while(1); }
+  mpu.setGyroRange(MPU6050_RANGE_250_DEG);
+}
+
+void loop() {
+  int fDist = frontSonar.ping_cm();
+  int lDist = leftSonar.ping_cm();
+  int rDist = rightSonar.ping_cm();
+
+  // Logic: Left-Hand Rule (Priority: Left -> Straight -> Right -> Back)
+  if (lDist > WALL_THRESHOLD || lDist == 0) {
+    turnLeft();
+  } else if (fDist > WALL_THRESHOLD || fDist == 0) {
+    driveStraightPID();
+  } else if (rDist > WALL_THRESHOLD || rDist == 0) {
+    turnRight();
+  } else {
+    uTurn();
+  }
+  delay(50); 
+}
+
+void driveStraightPID() {
+  sensors_event_t a, g, temp;
+  mpu.getEvent(&a, &g, &temp);
+  
+  // Update Yaw (Z-axis rotation)
+  currentAngle += g.gyro.z * 0.05; // Simplified integration
+  
+  error = targetAngle - currentAngle;
+  cumError += error;
+  rateError = error - lastError;
+  float output = Kp * error + Ki * cumError + Kd * rateError;
+  lastError = error;
+
+  motorControl(BASE_SPEED - output, BASE_SPEED + output);
+}
+
+void motorControl(int speedL, int speedR) {
+  speedL = constrain(speedL, 0, 255);
+  speedR = constrain(speedR, 0, 255);
+  
+  digitalWrite(AIN1, HIGH); digitalWrite(AIN2, LOW);
+  digitalWrite(BIN1, HIGH); digitalWrite(BIN2, LOW);
+  analogWrite(PWMA, speedL);
+  analogWrite(PWMB, speedR);
+}
+
+void turnLeft() {
+  motorControl(0, 0); delay(100);
+  targetAngle -= 90;
+  while(currentAngle > targetAngle + 2) {
+    motorControl(-150, 150); // Spin in place
+    // Update currentAngle via Gyro inside this loop
+  }
+  motorControl(0, 0);
+}
+
+// Add turnRight() and uTurn() using similar targetAngle logic...
