@@ -1,0 +1,118 @@
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_Sensor.h>
+#include <Wire.h>
+
+// --- Pin Definitions ---
+const int TRIG_F = 13, ECHO_F = 12;
+const int TRIG_L = 14, ECHO_L = 27;
+const int TRIG_R = 26, ECHO_R = 25;
+
+const int AIN1 = 19, AIN2 = 18, PWMA = 32;
+const int BIN1 = 5,  BIN2 = 17, PWMB = 33;
+const int STBY = 16;
+
+// Parameters
+const int THRESHOLD = 15; // Distance in cm to detect a wall
+const int SPEED = 180;    // 0 - 255
+
+Adafruit_MPU6050 mpu;
+
+void setup() {
+  Serial.begin(115200);
+  
+  // Sensor Pins
+  pinMode(TRIG_F, OUTPUT); pinMode(ECHO_F, INPUT);
+  pinMode(TRIG_L, OUTPUT); pinMode(ECHO_L, INPUT);
+  pinMode(TRIG_R, OUTPUT); pinMode(ECHO_R, INPUT);
+  
+  // Motor Pins
+  pinMode(AIN1, OUTPUT); pinMode(AIN2, OUTPUT); pinMode(PWMA, OUTPUT);
+  pinMode(BIN1, OUTPUT); pinMode(BIN2, OUTPUT); pinMode(PWMB, OUTPUT);
+  pinMode(STBY, OUTPUT);
+  digitalWrite(STBY, HIGH);
+
+  if (!mpu.begin()) {
+    Serial.println("MPU6050 not found!");
+    while (1) yield();
+  }
+}
+
+// Function to get distance in cm
+long getDistance(int trig, int echo) {
+  digitalWrite(trig, LOW); delayMicroseconds(2);
+  digitalWrite(trig, HIGH); delayMicroseconds(10);
+  digitalWrite(trig, LOW);
+  long duration = pulseIn(echo, HIGH, 30000); // 30ms timeout
+  return (duration * 0.0343) / 2;
+}
+
+void moveForward() {
+  digitalWrite(AIN1, HIGH); digitalWrite(AIN2, LOW);
+  digitalWrite(BIN1, HIGH); digitalWrite(BIN2, LOW);
+  analogWrite(PWMA, SPEED); analogWrite(PWMB, SPEED);
+}
+
+void stopMotors() {
+  analogWrite(PWMA, 0); analogWrite(PWMB, 0);
+  delay(200);
+}
+
+void turn(bool left) {
+  stopMotors();
+  float targetAngle = left ? 85.0 : -85.0; // Slightly less than 90 to account for drift
+  float currentAngle = 0;
+  unsigned long lastTime = millis();
+
+  while (abs(currentAngle) < abs(targetAngle)) {
+    sensors_event_t a, g, temp;
+    mpu.getEvent(&a, &g, &temp);
+
+    unsigned long now = millis();
+    float dt = (now - lastTime) / 1000.0;
+    lastTime = now;
+    
+    // Integrate Z-axis gyro data
+    currentAngle += (g.gyro.z) * 57.2958 * dt; 
+
+    if (left) {
+      digitalWrite(AIN1, LOW); digitalWrite(AIN2, HIGH);
+      digitalWrite(BIN1, HIGH); digitalWrite(BIN2, LOW);
+    } else {
+      digitalWrite(AIN1, HIGH); digitalWrite(AIN2, LOW);
+      digitalWrite(BIN1, LOW); digitalWrite(BIN2, HIGH);
+    }
+    analogWrite(PWMA, 150); analogWrite(PWMB, 150);
+  }
+  stopMotors();
+}
+
+void loop() {
+  int distF = getDistance(TRIG_F, ECHO_F);
+  int distL = getDistance(TRIG_L, ECHO_L);
+  int distR = getDistance(TRIG_R, ECHO_R);
+
+  // Maze Solving Logic: Left-Hand Rule
+  if (distL > THRESHOLD || distL == 0) {
+    // Path available on the left
+    delay(200); // Move slightly into intersection
+    turn(true);
+    moveForward();
+    delay(400); 
+  } 
+  else if (distF > THRESHOLD || distF == 0) {
+    // Path clear ahead
+    moveForward();
+  } 
+  else if (distR > THRESHOLD || distR == 0) {
+    // Path available on the right
+    turn(false);
+    moveForward();
+    delay(400);
+  } 
+  else {
+    // Dead end
+    turn(true); turn(true); // 180 degree turn
+  }
+  
+  delay(50);
+}
